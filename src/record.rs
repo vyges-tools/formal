@@ -620,6 +620,7 @@ pub fn build(
         "memory_models": env_list(m, "memory_models"),
         "reduced_parameters": env_list(m, "reduced_parameters"),
         "disabled_logic": env_list(m, "disabled_logic"),
+        "sv2v_fixups": m.sv2v_fixups().iter().map(|(f, r)| format!("{f} -> {r}")).collect::<Vec<_>>(),
         "registers_without_reset": no_reset,
         "setup": {"yosys_check_problems": yosys_problems, "unconfirmed_assumption_sets": unconfirmed},
     });

@@ -372,6 +372,20 @@ impl Manifest {
     pub fn defines(&self) -> Vec<String> {
         strs(&self.rtl, "defines")
     }
+    /// `[rtl] sv2v_fixups`: `{ find, replace }` regex rewrites applied, in order, to sv2v's output,
+    /// for constructs sv2v leaves unconverted. Each must match at least once.
+    pub fn sv2v_fixups(&self) -> Vec<(String, String)> {
+        self.rtl
+            .get("sv2v_fixups")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_table)
+                    .map(|t| (s(t, "find").unwrap_or_default(), s(t, "replace").unwrap_or_default()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     /// `yosys` (the files as written, the default) or `sv2v` (converted from SystemVerilog).
     pub fn frontend(&self) -> String {
         s(&self.rtl, "frontend").unwrap_or_else(|| "yosys".into())

@@ -191,7 +191,7 @@ pub fn prepare_rtl(m: &Manifest, tools: &Tools, work: &Path) -> Result<(String, 
             if !r.ok() {
                 return Err(format!("sv2v failed:\n{}", tail(&r.err, 2000)));
             }
-            r.out
+            apply_sv2v_fixups(&r.out, &m.sv2v_fixups())?
         }
         other => return Err(format!("[rtl] frontend must be \"yosys\" or \"sv2v\", not {other:?}")),
     };
@@ -203,6 +203,20 @@ pub fn prepare_rtl(m: &Manifest, tools: &Tools, work: &Path) -> Result<(String, 
     };
     write(&work.join("rtl.v"), &text)?;
     Ok((text, mods))
+}
+
+/// Applies the manifest's `sv2v_fixups` in order; a fixup that matches nothing is an error, so a
+/// rewrite cannot go stale silently when the RTL or sv2v changes.
+pub fn apply_sv2v_fixups(text: &str, fixups: &[(String, String)]) -> Result<String, String> {
+    let mut out = text.to_string();
+    for (find, replace) in fixups {
+        let re = Regex::new(find).map_err(|e| format!("[rtl] sv2v_fixups: bad regex {find:?}: {e}"))?;
+        if !re.is_match(&out) {
+            return Err(format!("[rtl] sv2v_fixups: {find:?} matches nothing in sv2v's output"));
+        }
+        out = re.replace_all(&out, replace.as_str()).into_owned();
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -949,6 +963,18 @@ pub fn resolve_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sv2v leaves a struct-field select on an array slice; a fixup rewrites it, in order, and a
+    /// fixup that matches nothing fails the run instead of going stale.
+    #[test]
+    fn sv2v_fixups_rewrite_in_order_and_refuse_a_stale_pattern() {
+        let t = "x = p[b +:N + N].read_perm & r;";
+        let f = vec![(r"\+:N \+ N\]\.read_perm".to_string(), "+ N +:N]".to_string())];
+        assert_eq!(apply_sv2v_fixups(t, &f).unwrap(), "x = p[b + N +:N] & r;");
+        let stale = vec![("never_there".to_string(), "x".to_string())];
+        assert!(apply_sv2v_fixups(t, &stale).unwrap_err().contains("matches nothing"));
+        assert_eq!(apply_sv2v_fixups(t, &[]).unwrap(), t);
+    }
 
     /// `prove --json` lists every net it was given under `properties`; a result keeps its own.
     #[test]

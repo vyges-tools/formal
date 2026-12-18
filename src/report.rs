@@ -365,6 +365,7 @@ fn environment(rec: &Value, lintr: &Obj) -> Vec<String> {
         ("memory_models", "memory models"),
         ("reduced_parameters", "reduced parameters"),
         ("disabled_logic", "disabled logic"),
+        ("sv2v_fixups", "rewrites of sv2v output"),
         ("registers_without_reset", "registers without reset"),
     ] {
         l.push(format!("| {label} | {} |", code_list(&e[k])));
