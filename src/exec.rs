@@ -35,6 +35,8 @@ pub fn run(cmd: &[String], timeout: Option<Duration>, cwd: Option<&Path>) -> std
         use std::os::unix::process::CommandExt;
         c.process_group(0);
     }
+    #[cfg(target_os = "linux")]
+    end_with_parent(&mut c);
     let mut child = c.spawn()?;
     // Drain both pipes while waiting, so a chatty child never blocks on a full pipe.
     let mut so = child.stdout.take().unwrap();
@@ -70,6 +72,35 @@ pub fn run(cmd: &[String], timeout: Option<Duration>, cwd: Option<&Path>) -> std
         secs: t0.elapsed().as_secs_f64(),
         timed_out,
     })
+}
+
+/// Ask the kernel to kill the child when the thread that started it ends. The child leads its own
+/// process group, so a signal that stops this program (`timeout`, a closed terminal) does not reach
+/// it, and nobody would be left to apply the time limit. `run` waits in the thread that spawns, so
+/// the thread outlives the child in a normal run.
+#[cfg(target_os = "linux")]
+fn end_with_parent(c: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    extern "C" {
+        fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+        fn getppid() -> i32;
+    }
+    const PR_SET_PDEATHSIG: i32 = 1;
+    const SIGKILL: u64 = 9;
+    let parent = std::process::id() as i32;
+    // SAFETY: both calls are async-signal-safe and touch no memory of the parent.
+    unsafe {
+        c.pre_exec(move || {
+            if prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The parent may have ended before the request was in place.
+            if getppid() != parent {
+                return Err(std::io::Error::other("the parent ended"));
+            }
+            Ok(())
+        });
+    }
 }
 
 // `--` before the negative pid: procps `kill` otherwise reads `-<pgid>` as an option and kills
@@ -122,6 +153,38 @@ pub fn which(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    /// The test binary runs itself as the parent, is killed, and its child must go too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_killed_parent_takes_the_child_with_it() {
+        const KEY: &str = "VYGES_FORMAL_TEST_PIDFILE";
+        if let Ok(f) = std::env::var(KEY) {
+            let cmd = ["sh".to_string(), "-c".into(), format!("echo $$ > {f}.tmp; mv {f}.tmp {f}; exec sleep 60")];
+            let _ = super::run(&cmd, None, None);
+            return;
+        }
+        let f = std::env::temp_dir().join(format!("vyges-formal-pdeath-{}", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        let mut parent = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "exec::tests::a_killed_parent_takes_the_child_with_it"])
+            .env(KEY, &f)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let wait = |done: &dyn Fn() -> bool| (0..100).any(|_| done() || { std::thread::sleep(Duration::from_millis(50)); false });
+        assert!(wait(&|| f.exists()), "the child never started");
+        let pid = std::fs::read_to_string(&f).unwrap().trim().to_string();
+        // A zombie waiting for init to collect it counts as gone.
+        let gone = || std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.contains(") Z "));
+        assert!(!gone());
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        let ok = wait(&gone);
+        let _ = std::process::Command::new("kill").args(["-KILL", &pid]).stderr(std::process::Stdio::null()).status();
+        let _ = std::fs::remove_file(&f);
+        assert!(ok, "the child outlived its parent");
+    }
 
     #[test]
     fn a_timeout_kills_the_child_and_says_so() {
