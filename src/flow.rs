@@ -303,7 +303,10 @@ fn yosys_front(m: &Manifest) -> Vec<String> {
     for (k, v) in m.params() {
         c.push(format!("chparam -set {k} {v} {top}"));
     }
-    c.extend([format!("hierarchy -check -top {top}"), "proc".into(), "flatten".into(), "check".into()]);
+    c.extend([format!("hierarchy -check -top {top}"), "proc".into(), "flatten".into()]);
+    // hierarchy may derive the top once more and name it $paramod..., which hides the monitor nets from flat_names
+    c.push(format!("rename -top {top}"));
+    c.push("check".into());
     c
 }
 
